@@ -114,6 +114,15 @@ abstract interface class MapController {
   /// tiles have not loaded yet.
   double? getTerrainElevation(Geographic lngLat);
 
+  /// Returns where true north points on the screen at [lngLat], or at the
+  /// center of the camera without [lngLat]: the clockwise angle in degrees
+  /// from up, from -180 to 180. It turns with the bearing and the roll of
+  /// the camera and follows the projection, as the map shows it.
+  ///
+  /// Returns null where the map draws no north, such as on the far side of
+  /// the globe.
+  double? getNorthDirection([Geographic? lngLat]);
+
   /// The smallest bounding box that includes the visible part of the map.
   ///
   /// A view across the antimeridian gives bounds whose east is less than
