@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -16,7 +17,9 @@ import 'package:maplibre/src/location/user_location_style_layers.dart';
 ///
 /// A gesture that moves the map, such as a drag, a pinch or a scroll wheel
 /// zoom, stops the tracking and reports [UserLocationTracking.none] to
-/// [onTrackingChanged].
+/// [onTrackingChanged]. [trackingAlignment] keeps the location away from
+/// the center of the map while tracking, for example low on the screen for
+/// navigation.
 ///
 /// The location shows as a dot, a circle of its accuracy and a cone of its
 /// heading, which [style] changes. They are style layers of the map, so the
@@ -33,6 +36,7 @@ class UserLocationLayer extends StatefulWidget {
     this.onTrackingChanged,
     this.trackingZoom,
     this.trackingDuration = const Duration(milliseconds: 500),
+    this.trackingAlignment,
     this.style = const UserLocationStyle(),
     this.anchor = const LayerAnchor.top(),
     this.onClick,
@@ -54,6 +58,23 @@ class UserLocationLayer extends StatefulWidget {
 
   /// How long the camera takes to follow a new location.
   final Duration trackingDuration;
+
+  /// Where on the map the location stays while tracking, or null to center
+  /// it in the [CameraPosition.padding] of the app.
+  ///
+  /// [Alignment.center] is the center of the map and [Alignment.bottomCenter]
+  /// the middle of its bottom edge, so `Alignment(0, 0.5)` keeps the location
+  /// halfway between them and shows more of the map ahead of it, as
+  /// navigation apps do. The layer sets the [CameraPosition.padding] for it,
+  /// which also moves the horizon of a pitched map, so the map tilts around
+  /// the location. The padding stays when the tracking stops, and goes back
+  /// to the one from before the first alignment when the alignment becomes
+  /// null.
+  ///
+  /// The alignment is within the whole map, so put the layer straight into
+  /// [MapLibreMap.children], not into a widget such as [Positioned] or
+  /// [SafeArea] that makes it smaller.
+  final Alignment? trackingAlignment;
 
   /// How the location is drawn.
   final UserLocationStyle style;
@@ -77,6 +98,15 @@ class _UserLocationLayerState extends State<UserLocationLayer> {
   /// Whether the camera has moved to the location since the tracking
   /// started, so [UserLocationLayer.trackingZoom] applies only once.
   var _tracked = false;
+
+  /// The size of the map, once it is laid out, for
+  /// [UserLocationLayer.trackingAlignment].
+  Size? _mapSize;
+
+  /// The [CameraPosition.padding] from before the layer set one for
+  /// [UserLocationLayer.trackingAlignment], which it restores once the
+  /// alignment is null again.
+  EdgeInsets? _appPadding;
 
   /// The PNGs of the heading cone, by color, the most recently used last.
   static final _headingImages = <Color, Future<Uint8List>>{};
@@ -112,6 +142,8 @@ class _UserLocationLayerState extends State<UserLocationLayer> {
       _tracking = widget.tracking;
       _tracked = false;
       _follow();
+    } else if (widget.trackingAlignment != oldWidget.trackingAlignment) {
+      _follow();
     }
     if (widget.style != oldWidget.style ||
         widget.anchor != oldWidget.anchor ||
@@ -138,8 +170,9 @@ class _UserLocationLayerState extends State<UserLocationLayer> {
     });
   }
 
-  /// Moves the camera to the latest location while tracking.
-  void _follow() {
+  /// Moves the camera to the latest location while tracking, in a jump if
+  /// [jump] is true.
+  void _follow({bool jump = false}) {
     final location = _location;
     final controller = MapController.maybeOf(context);
     if (location == null ||
@@ -149,17 +182,31 @@ class _UserLocationLayerState extends State<UserLocationLayer> {
     }
     final zoom = _tracked ? null : widget.trackingZoom;
     _tracked = true;
+    final alignment = widget.trackingAlignment;
+    final size = _mapSize;
+    EdgeInsets? padding;
+    if (alignment != null && size != null) {
+      _appPadding ??= controller.getCamera().padding;
+      padding = trackingPadding(alignment, size);
+    } else if (alignment == null) {
+      padding = _appPadding;
+      _appPadding = null;
+    }
+    final update = CameraUpdate.position(
+      center: location.position,
+      zoom: zoom,
+      bearing: _tracking == UserLocationTracking.positionAndHeading
+          ? location.heading
+          : null,
+      padding: padding,
+    );
     unawaited(
-      controller.animateCamera(
-        CameraUpdate.position(
-          center: location.position,
-          zoom: zoom,
-          bearing: _tracking == UserLocationTracking.positionAndHeading
-              ? location.heading
-              : null,
-        ),
-        animation: CameraAnimation.fly(duration: widget.trackingDuration),
-      ),
+      jump
+          ? controller.moveCamera(update)
+          : controller.animateCamera(
+              update,
+              animation: CameraAnimation.fly(duration: widget.trackingDuration),
+            ),
     );
   }
 
@@ -239,7 +286,45 @@ class _UserLocationLayerState extends State<UserLocationLayer> {
           );
   }
 
+  /// Follows the location again when the map changes its size, so that it
+  /// stays at [UserLocationLayer.trackingAlignment]. It jumps, so that it
+  /// stays there while the map keeps resizing, for example while a window
+  /// is dragged.
+  void _onMapSize(Size size) {
+    if (size == _mapSize) return;
+    final hadSize = _mapSize != null;
+    _mapSize = size;
+    if (!hadSize || widget.trackingAlignment == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _follow(jump: true);
+    });
+  }
+
   @override
-  Widget build(BuildContext context) =>
-      MapPlugin(onCameraMoveStart: _onCameraMoveStart, layers: _layers);
+  Widget build(BuildContext context) => MapPlugin(
+    onCameraMoveStart: _onCameraMoveStart,
+    layers: _layers,
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        _onMapSize(constraints.biggest);
+        return const SizedBox.shrink();
+      },
+    ),
+  );
+}
+
+/// The [CameraPosition.padding] that puts the center of the camera at
+/// [alignment] on a map of [size].
+@visibleForTesting
+EdgeInsets trackingPadding(Alignment alignment, Size size) {
+  // The padded center lies halfway between the insets: the inset on the far
+  // side is twice the distance from the point to the center of the map.
+  final dx = alignment.x.clamp(-1.0, 1.0) * size.width;
+  final dy = alignment.y.clamp(-1.0, 1.0) * size.height;
+  return EdgeInsets.fromLTRB(
+    math.max(0, dx),
+    math.max(0, dy),
+    math.max(0, -dx),
+    math.max(0, -dy),
+  );
 }

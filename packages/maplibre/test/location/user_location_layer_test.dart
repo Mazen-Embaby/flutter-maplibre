@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maplibre/maplibre.dart';
+import 'package:maplibre/src/location/user_location_layer.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
 
@@ -35,6 +36,16 @@ void main() {
         () =>
             controller.animateCamera(any(), animation: any(named: 'animation')),
       ).thenAnswer((_) async => CameraAnimationResult.completed);
+      when(() => controller.moveCamera(any())).thenAnswer((_) async {});
+      when(controller.getCamera).thenReturn(
+        const CameraPosition(
+          center: Geographic(lon: 0, lat: 0),
+          zoom: 10,
+          bearing: 30,
+          pitch: 0,
+          padding: EdgeInsets.only(bottom: 100),
+        ),
+      );
     });
 
     tearDown(() => locations.close());
@@ -43,6 +54,7 @@ void main() {
       WidgetTester tester, {
       UserLocationTracking tracking = UserLocationTracking.none,
       double? trackingZoom,
+      Alignment? trackingAlignment,
       UserLocationStyle style = const UserLocationStyle(),
       LayerAnchor anchor = const LayerAnchor.top(),
       ValueChanged<UserLocation>? onClick,
@@ -55,6 +67,7 @@ void main() {
             locations: locations.stream,
             tracking: tracking,
             trackingZoom: trackingZoom,
+            trackingAlignment: trackingAlignment,
             onTrackingChanged: trackingChanges.add,
             style: style,
             anchor: anchor,
@@ -140,6 +153,72 @@ void main() {
       verify(
         () => controller.animateCamera(
           const CameraUpdate.position(center: Geographic(lon: 1, lat: 2)),
+          animation: any(named: 'animation'),
+        ),
+      ).called(1);
+    });
+
+    testWidgets('keeps the location at the tracking alignment', (tester) async {
+      // The map fills the 800 x 600 test screen.
+      await pump(
+        tester,
+        tracking: UserLocationTracking.position,
+        trackingAlignment: const Alignment(0, 0.5),
+      );
+      await add(
+        tester,
+        const UserLocation(position: Geographic(lon: 1, lat: 2)),
+      );
+      verify(
+        () => controller.animateCamera(
+          const CameraUpdate.position(
+            center: Geographic(lon: 1, lat: 2),
+            padding: EdgeInsets.only(top: 300),
+          ),
+          animation: any(named: 'animation'),
+        ),
+      ).called(1);
+
+      // A new alignment follows the location again.
+      await pump(
+        tester,
+        tracking: UserLocationTracking.position,
+        trackingAlignment: const Alignment(-0.5, 0),
+      );
+      verify(
+        () => controller.animateCamera(
+          const CameraUpdate.position(
+            center: Geographic(lon: 1, lat: 2),
+            padding: EdgeInsets.only(right: 400),
+          ),
+          animation: any(named: 'animation'),
+        ),
+      ).called(1);
+
+      // A new size of the map jumps, so the location stays in place while
+      // the map keeps resizing.
+      tester.view.physicalSize = const Size(400, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pump();
+      await tester.pump();
+      verify(
+        () => controller.moveCamera(
+          const CameraUpdate.position(
+            center: Geographic(lon: 1, lat: 2),
+            padding: EdgeInsets.only(right: 200),
+          ),
+        ),
+      ).called(1);
+
+      // Without the alignment, the padding of the app comes back.
+      await pump(tester, tracking: UserLocationTracking.position);
+      verify(
+        () => controller.animateCamera(
+          const CameraUpdate.position(
+            center: Geographic(lon: 1, lat: 2),
+            padding: EdgeInsets.only(bottom: 100),
+          ),
           animation: any(named: 'animation'),
         ),
       ).called(1);
@@ -254,5 +333,18 @@ void main() {
       await tester.tapAt(const Offset(400, 300));
       expect(taps, 1);
     });
+  });
+
+  test('trackingPadding centers the camera at the alignment', () {
+    const size = Size(800, 600);
+    expect(trackingPadding(Alignment.center, size), EdgeInsets.zero);
+    expect(
+      trackingPadding(const Alignment(0.25, -0.5), size),
+      const EdgeInsets.only(left: 200, bottom: 300),
+    );
+    expect(
+      trackingPadding(const Alignment(2, 0), size),
+      const EdgeInsets.only(left: 800),
+    );
   });
 }
