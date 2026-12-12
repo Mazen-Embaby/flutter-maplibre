@@ -33,8 +33,11 @@ values = re.sub(r"import 'internal/callback/native_registration.dart';\n"
 values = values.replace("part 'generated_values.dart';",
                         "part 'generated_values.dart';\npart 'js_helpers.dart';\npart 'values_js.g.dart';")
 (out_dir / 'values.dart').write_text(header + values)
-# A 64-bit all-ones literal can't be represented in JS numbers.
-src = src.replace('= 0xFFFFFFFFFFFFFFFF;', '= -1;')
+# A 64-bit literal at or above 2^63 can't be represented in JS numbers; it
+# becomes the negative int of the same bits, as on the VM.
+src = re.sub(r'= 0x([0-9A-Fa-f]{16});',
+             lambda m: '= %d;' % (int(m.group(1), 16) - (1 << 64))
+             if int(m.group(1), 16) >= 1 << 63 else m.group(0), src)
 (out_dir / 'generated_values.dart').write_text(header + src)
 
 # --- TypeScript: bigint members and bigint enums -------------------------
@@ -228,8 +231,8 @@ print('records %d unions %d enums %d' % (len(records), len(unions), len(enums)))
 
 # --- Handles ----------------------------------------------------------------
 ops = (ffi_dir / 'lib/src/runtime/generated_operations.dart').read_text()
-handles = ['RuntimeHandle', 'MapHandle', 'RenderSessionHandle',
-           'MapProjectionHandle', 'GestureRecognizerHandle']
+handles = ['RuntimeHandle', 'MapHandle', 'ViewConverterHandle',
+           'GestureRecognizerHandle']
 handle_types = set(handles) | {'AcquiredFrameHandle', 'GpuDeviceHandle'}
 manual = {'toString', 'create', 'acquireFrame'}
 
@@ -296,13 +299,13 @@ def dec_ret(t, e):
 
 
 gen = [header, "part of 'runtime.dart';\n"]
-for cls in handles + ['MapHandleDiscarding', 'RenderSessionHandleDiscarding']:
+for cls in handles + ['MapHandleDiscarding']:
     ts = ts_methods(cls)
     if cls.endswith('Discarding'):
         gen.append('extension type %s._(JSObject js) {' % cls)
     else:
         gen.append('final class %s {\n  %s._(this.js);\n\n  /// The JS handle.\n  final JSObject js;\n' % (cls, cls))
-        if cls + 'Discarding' in ('MapHandleDiscarding', 'RenderSessionHandleDiscarding'):
+        if cls + 'Discarding' == 'MapHandleDiscarding':
             gen.append("  %sDiscarding get discarding =>\n      %sDiscarding._(js['discarding']! as JSObject);\n" % (cls, cls))
     for ret, name, params in dart_methods(cls):
         if name in manual or name not in ts or ret.startswith('static'):

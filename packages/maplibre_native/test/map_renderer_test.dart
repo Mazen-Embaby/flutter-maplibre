@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -6,14 +7,16 @@ import 'package:maplibre_native/src/frame_target.dart';
 import 'package:maplibre_native/src/map_renderer.dart';
 import 'package:maplibre_native_ffi/maplibre_native_ffi.dart';
 import 'package:maplibre_platform_interface/maplibre_platform_interface.dart'
-    show MapLibreLog, MapLogMessage, MapLogSeverity;
+    show MapLibreLog, MapLogCategory, MapLogMessage, MapLogSeverity;
 
-/// A target that renders offscreen, without a Flutter texture, and whose
-/// next attach fails while [failAttach] is set.
+/// A target that renders offscreen, without a Flutter texture, whose next
+/// attach fails while [failAttach] is set and whose detach waits for
+/// [holdDetach].
 final class _OffscreenTarget extends FrameTarget {
   bool failAttach = false;
+  Completer<void>? holdDetach;
   int attached = 0;
-  int ended = 0;
+  int detached = 0;
   int texturesReleased = 0;
   int texturesRestored = 0;
   bool disposed = false;
@@ -22,33 +25,27 @@ final class _OffscreenTarget extends FrameTarget {
   int get textureId => 0;
 
   @override
-  RenderSessionHandle attach(
-    MapHandle map,
-    LogicalExtent extent,
-    Wake frameWake,
-  ) {
+  Future<void> attach(MapHandle map, LogicalExtent extent, Wake frameWake) {
     if (failAttach) throw StateError('the GPU is gone');
     attached++;
-    return map.attach(
+    return map.attachTarget(
       RenderTarget.offscreen(OffscreenTarget(logicalSize: logicalSize(extent))),
-      RenderSessionAttachOptions(
-        driver: RenderDriverKind.coreWorker,
-        frameWake: frameWake,
-      ),
+      attachOptions(frameWake),
     );
   }
 
   @override
-  Future<void> resize(RenderSessionHandle session, LogicalExtent extent) =>
-      session.resize(extent);
+  Future<void> resize(MapHandle map, LogicalExtent extent) =>
+      map.resize(extent);
 
   @override
-  Future<bool> present(RenderSessionHandle session) async => true;
+  Future<bool> present(MapHandle map) async => true;
 
   @override
-  Future<void> endSession(RenderSessionHandle session) {
-    ended++;
-    return super.endSession(session);
+  Future<void> detach(MapHandle map) async {
+    detached++;
+    await holdDetach?.future;
+    return super.detach(map);
   }
 
   @override
@@ -81,13 +78,15 @@ void main() {
     final renderer = await MapRenderer.create(
       extent: const LogicalExtent(width: 64, height: 64, scaleFactor: 1),
       localIdeographs: false,
-      setUp: (map) => map.setStyleJson({
-        'version': 8,
-        'sources': <String, Object?>{},
-        'layers': [
-          {'id': 'background', 'type': 'background'},
-        ],
-      }),
+      setUp: (map) => map.setStyle(
+        const JsonDocument.text({
+          'version': 8,
+          'sources': <String, Object?>{},
+          'layers': [
+            {'id': 'background', 'type': 'background'},
+          ],
+        }),
+      ),
       createTarget: (_) => target,
     );
     addTearDown(renderer.dispose);
@@ -130,7 +129,7 @@ void main() {
         ..resize(extent)
         ..setAsleep(asleep: false);
       await settled(renderer);
-      expect(renderer.session, isNotNull);
+      expect(renderer.attached, isTrue);
       expect(target.attached, 2);
       await rendersAt(renderer, extent);
     },
@@ -144,20 +143,27 @@ void main() {
 
     renderer.setAsleep(asleep: true);
     await settled(renderer);
-    expect(renderer.session, isNull);
+    expect(renderer.attached, isFalse);
     expect(target.texturesReleased, 1);
 
     target.failAttach = true;
     renderer.setAsleep(asleep: false);
     await settled(renderer);
-    expect(renderer.session, isNull);
-    expect(messages.where((m) => m.severity == MapLogSeverity.error), [
-      isA<MapLogMessage>().having(
-        (m) => m.message,
-        'message',
-        contains('the GPU is gone'),
+    expect(renderer.attached, isFalse);
+    expect(
+      messages.where(
+        (m) =>
+            m.severity == MapLogSeverity.error &&
+            m.category == MapLogCategory.setup,
       ),
-    ]);
+      [
+        isA<MapLogMessage>().having(
+          (m) => m.message,
+          'message',
+          contains('the GPU is gone'),
+        ),
+      ],
+    );
     // The texture it got for the wake is given up again.
     expect(target.texturesRestored, 1);
     expect(target.texturesReleased, 2);
@@ -165,7 +171,7 @@ void main() {
     target.failAttach = false;
     renderer.setAsleep(asleep: false);
     await settled(renderer);
-    expect(renderer.session, isNotNull);
+    expect(renderer.attached, isTrue);
     expect(target.attached, 2);
     expect(target.texturesRestored, 2);
   });
@@ -177,16 +183,16 @@ void main() {
       ..setAsleep(asleep: false)
       ..setAsleep(asleep: true);
     await settled(renderer);
-    expect(renderer.session, isNull);
+    expect(renderer.attached, isFalse);
 
     renderer
       ..setAsleep(asleep: false)
       ..setAsleep(asleep: true)
       ..setAsleep(asleep: false);
     await settled(renderer);
-    expect(renderer.session, isNotNull);
+    expect(renderer.attached, isTrue);
     expect(target.attached, 2);
-    expect(target.ended, 1);
+    expect(target.detached, 1);
   });
 
   test('a query that a sleep overtakes finds nothing', () async {
@@ -197,7 +203,7 @@ void main() {
     renderer.setAsleep(asleep: true);
     expect(await query, isEmpty);
     await settled(renderer);
-    expect(await renderer.querySession((session) async => session), isNull);
+    expect(await renderer.queryFrame((map) async => map), isNull);
   });
 
   test('disposes while asleep', () async {
@@ -211,7 +217,55 @@ void main() {
       isEmpty,
     );
     await renderer.dispose();
-    expect(target.ended, 1);
+    expect(target.detached, 1);
     expect(target.disposed, isTrue);
+  });
+
+  /// Fails rendering from outside the renderer: the map loses its target,
+  /// so the next frame demand throws, which starts a recovery.
+  Future<void> failRendering(
+    MapRenderer renderer,
+    _OffscreenTarget target,
+  ) async {
+    final detached = target.detached;
+    await renderer.map.detachTarget();
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (target.detached == detached) {
+      if (DateTime.now().isAfter(deadline)) fail('No recovery started');
+      renderer.demandFrame();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
+  test('a render failure attaches the target again', () async {
+    final messages = <MapLogMessage>[];
+    MapLibreLog.onMessage = messages.add;
+    addTearDown(() => MapLibreLog.onMessage = null);
+    final (renderer, target) = await create();
+    renderer.start();
+    await failRendering(renderer, target);
+    await settled(renderer);
+    expect(target.attached, 2);
+    expect(renderer.attached, isTrue);
+    expect(
+      messages.map((message) => message.message),
+      contains(contains('attaching the target again')),
+    );
+  });
+
+  test('a sleep asked for during a recovery is kept', () async {
+    final (renderer, target) = await create();
+    renderer.start();
+    final hold = target.holdDetach = Completer<void>();
+    await failRendering(renderer, target);
+    // The app goes to the background while the recovery detaches.
+    renderer.setAsleep(asleep: true);
+    hold.complete();
+    await settled(renderer);
+    expect(renderer.attached, isFalse);
+    expect(target.attached, 1);
+    renderer.setAsleep(asleep: false);
+    await settled(renderer);
+    expect(renderer.attached, isTrue);
   });
 }

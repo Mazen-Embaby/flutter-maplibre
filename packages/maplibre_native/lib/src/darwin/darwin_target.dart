@@ -2,7 +2,7 @@ import 'package:maplibre_native/src/darwin/darwin_plugin.dart';
 import 'package:maplibre_native/src/frame_target.dart';
 import 'package:maplibre_native_ffi/maplibre_native_ffi.dart';
 
-/// Creates the target of an iOS or macOS map, which renders on its session's
+/// Creates the target of an iOS or macOS map, which renders on the map's
 /// core worker through Metal into a ring of BGRA8 IOSurfaces that the C
 /// library allocates. Flutter samples the surface of the frame on screen
 /// directly, without a copy.
@@ -30,15 +30,25 @@ final class _IoSurfaceRingTarget extends RingTarget {
   GpuExportKindFlag get exportKind => GpuExportKindFlag.ioSurface;
 
   @override
-  int presentFrame(AcquiredFrameHandle frame) => frame.withIoSurface((view) {
+  AcquiredFrameTextureKind get textureKind =>
+      AcquiredFrameTextureKind.ioSurface;
+
+  @override
+  void presentFrame(
+    ScopedAcquiredFrameTexture texture,
+    AcquiredFrameInfo info,
+  ) {
+    final value = switch (texture) {
+      ScopedAcquiredFrameTextureIoSurface(:final value) => value,
+      _ => throw StateError('The target asked for an IOSurface, got $texture'),
+    };
     DarwinPlugin.presentGpuTexture(
       textureId,
       ring: ring,
-      slot: view.slot,
-      surface: view.surface.address,
+      slot: info.slot,
+      surface: value.surface.address,
     );
-    return view.slot;
-  });
+  }
 
   @override
   bool slotInUse(int slot) => DarwinPlugin.slotInUse(textureId, slot);
@@ -48,7 +58,7 @@ final class _IoSurfaceRingTarget extends RingTarget {
   @override
   void releaseTexture() => disposeTexture();
 
-  /// Registers a new texture for the next session.
+  /// Registers a new texture for the next attach.
   @override
   void restoreTexture() {
     if (_registered) return;

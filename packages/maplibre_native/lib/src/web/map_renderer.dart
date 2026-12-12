@@ -11,26 +11,31 @@ import 'package:flutter/widgets.dart';
 import 'package:maplibre_native/src/logging.dart';
 import 'package:maplibre_native/src/mln.dart' as mln;
 import 'package:maplibre_native/src/network.dart';
+import 'package:maplibre_native/src/render_recovery.dart';
 import 'package:maplibre_native/src/web/loader.dart';
 import 'package:maplibre_native/src/web/mln/runtime.dart';
+import 'package:maplibre_platform_interface/maplibre_platform_interface.dart'
+    show MapLogCategory;
 import 'package:web/web.dart' as web;
 
 /// Renders one MapLibre map into a canvas that an `HtmlElementView` shows.
 ///
-/// The session renders on the runtime's core worker into the canvas, which
-/// the browser composites with Flutter's own canvas. The renderer drives the
-/// session as on the other platforms: it demands a frame, takes each rendered
-/// one, and demands the next.
+/// The map renders on the runtime's core worker into the canvas, which the
+/// browser composites with Flutter's own canvas. The renderer drives the map
+/// as on the other platforms: it demands a frame, takes each rendered one,
+/// and demands the next.
 final class MapRenderer {
   MapRenderer._(
     this._runtime,
     this._map,
-    this._session,
     this.viewType,
     this._canvas,
     this._extent,
   ) {
     web.window.addEventListener('contextmenu', _onContextMenu);
+    _canvas
+      ..addEventListener('webglcontextlost', _onContextLost)
+      ..addEventListener('webglcontextrestored', _onContextRestored);
   }
 
   static var _nextViewId = 0;
@@ -38,7 +43,6 @@ final class MapRenderer {
   final RuntimeHandle _runtime;
   final web.HTMLCanvasElement _canvas;
   final MapHandle _map;
-  final RenderSessionHandle _session;
 
   /// The platform view type of the map's canvas, for an `HtmlElementView`.
   final String viewType;
@@ -53,15 +57,19 @@ final class MapRenderer {
   /// The map, for camera, style, and projection calls.
   MapHandle get map => _map;
 
-  /// The session, for queries of its latest frame.
-  RenderSessionHandle? get session => _disposed ? null : _session;
+  /// Whether the map renders into the canvas, so that queries of its latest
+  /// frame find anything.
+  bool get attached => !_disposed && !_detached;
+
+  /// Whether a recovery detached the canvas, see [_recover].
+  var _detached = false;
 
   /// Queries the features rendered at [geometry], in logical pixels.
   Future<List<RenderedFeature>> queryRenderedFeatures(
     RenderedQueryGeometry geometry, {
     List<String>? layerIds,
     Object? filter,
-  }) => _session.queryRenderedFeatures(
+  }) => _map.queryRenderedFeatures(
     geometry,
     options: layerIds == null && filter == null
         ? null
@@ -73,7 +81,7 @@ final class MapRenderer {
     String sourceId, {
     List<String>? sourceLayerIds,
     Object? filter,
-  }) => _session.querySourceFeatures(
+  }) => _map.querySourceFeatures(
     sourceId,
     options: sourceLayerIds == null && filter == null
         ? null
@@ -83,10 +91,9 @@ final class MapRenderer {
           ),
   );
 
-  /// Asks the session [query].
-  Future<T?> querySession<T>(
-    Future<T> Function(RenderSessionHandle session) query,
-  ) async => _disposed ? null : query(_session);
+  /// Asks [query] of the map's latest frame.
+  Future<T?> queryFrame<T>(Future<T> Function(MapHandle map) query) async =>
+      _disposed ? null : query(_map);
 
   /// Whether the renderer was disposed.
   bool get disposed => _disposed;
@@ -97,21 +104,21 @@ final class MapRenderer {
   /// Receives every runtime event the map queues.
   void Function(RuntimeEvent event)? onEvent;
 
-  /// Receives the projection and render result of each frame once the
-  /// canvas shows it. The receiver owns the projection.
-  void Function(MapProjectionHandle projection, RenderFrameResult frame)?
+  /// Receives the view converter and render result of each frame once the
+  /// canvas shows it. The receiver owns the converter.
+  void Function(ViewConverterHandle converter, RenderFrameResult frame)?
   onFrameShown;
 
   /// Creates a renderer of [extent] whose map queues the events of
   /// [eventMask]. [setUp] submits the map's first commands, such as its
-  /// camera and style, before the session renders its first frame.
+  /// camera and style, before the map renders its first frame.
   static Future<MapRenderer> create({
     required LogicalExtent extent,
     required bool localIdeographs,
     RuntimeEventFlag? eventMask,
     Future<void> Function(MapHandle map)? setUp,
     void Function(RuntimeEvent event)? onEvent,
-    void Function(MapProjectionHandle projection, RenderFrameResult frame)?
+    void Function(ViewConverterHandle converter, RenderFrameResult frame)?
     onFrameShown,
   }) async {
     await loadNativeFfi();
@@ -120,7 +127,6 @@ final class MapRenderer {
     final early = <RuntimeEvent>[];
     RuntimeHandle? runtime;
     MapHandle? map;
-    final RenderSessionHandle session;
     final canvas = web.HTMLCanvasElement()
       ..style.width = '100%'
       ..style.height = '100%'
@@ -136,53 +142,78 @@ final class MapRenderer {
       // which resolves `mln` to the `dart:ffi` binding.
       await useNetworkSettings(runtime as mln.RuntimeHandle);
       await runtime.setEventHandler(
-        RuntimeEventHandler(
+        handler: RuntimeEventHandler(
           callback: (events) => renderer?._started ?? false
               ? renderer!._onEvents(events)
               : early.addAll(events),
         ),
       );
       map = runtime.createMap(
-        MapOptions(
+        MapCreateOptions(
           initialExtent: extent,
           eventMask: eventMask,
           localIdeographsEnabled: localIdeographs,
         ),
       );
       await Future.wait([map.ready, ?setUp?.call(map)]);
-      final handle = webObjectOf(canvas);
-      try {
-        session = map.attach(
-          RenderTarget.webCanvas(
-            WebCanvasTarget(
-              logicalSize: LogicalSize(
-                width: extent.width,
-                height: extent.height,
-              ),
-              canvas: handle.pointer.address,
-            ),
-          ),
-          RenderSessionAttachOptions(
-            driver: RenderDriverKind.coreWorker,
-            frameWake: Wake(callback: () => renderer?._drainFrames()),
-          ),
-        );
-      } finally {
-        handle.close();
-      }
-      await session.ready;
+      await _attach(
+        map,
+        canvas,
+        extent,
+        Wake(callback: () => renderer?._drainFrames()),
+      );
     } on Object {
       await map?.release();
       await runtime?.release();
       _loseContext(canvas);
       rethrow;
     }
-    return renderer =
-        MapRenderer._(runtime, map, session, viewType, canvas, extent)
-          ..onEvent = onEvent
-          ..onFrameShown = onFrameShown
-          .._early = early
-          ..demandFrame();
+    return renderer = MapRenderer._(runtime, map, viewType, canvas, extent)
+      ..onEvent = onEvent
+      ..onFrameShown = onFrameShown
+      .._early = early
+      ..demandFrame();
+  }
+
+  /// Attaches [map] to [canvas] at [extent]. An attach that fails leaves
+  /// the map failed, so it detaches again.
+  static Future<void> _attach(
+    MapHandle map,
+    web.HTMLCanvasElement canvas,
+    LogicalExtent extent,
+    Wake frameWake,
+  ) async {
+    final handle = webObjectOf(canvas);
+    final Future<void> attached;
+    try {
+      attached = map.attachTarget(
+        RenderTarget.webCanvas(
+          WebCanvasTarget(
+            logicalSize: LogicalSize(
+              width: extent.width,
+              height: extent.height,
+            ),
+            canvas: handle.pointer.address,
+          ),
+        ),
+        RenderAttachOptions(
+          driver: RenderDriverKind.coreWorker,
+          frameWake: frameWake,
+        ),
+      );
+    } finally {
+      handle.close();
+    }
+    try {
+      await attached;
+    } on Object {
+      try {
+        await map.detachTarget();
+      } on Object {
+        // The canvas never attached.
+      }
+      rethrow;
+    }
   }
 
   var _started = false;
@@ -210,11 +241,12 @@ final class MapRenderer {
   Future<void> _applyResizes() async {
     _resizing = true;
     try {
-      while (_pendingExtent != null && !_disposed) {
+      // A recovery attaches at the latest extent itself.
+      while (_pendingExtent != null && !_disposed && !_detached) {
         final extent = _pendingExtent!;
         _pendingExtent = null;
         _extent = extent;
-        await _session.resize(extent);
+        await _map.resize(extent);
       }
     } on Object catch (error) {
       debugPrint('maplibre_native: resize failed: $error');
@@ -237,44 +269,130 @@ final class MapRenderer {
   /// the map needs no sleep of its own.
   void setAsleep({required bool asleep}) {}
 
-  /// Tells the renderer that the style's transition options change; only the
-  /// native renderer, which sleeps, needs it.
-  void transitionOptionsSet() {}
+  /// Switches label placement transitions on or off, a setting of the map
+  /// that styles leave as it is.
+  Future<void> setPlacementTransitions({required bool enabled}) async {
+    if (enabled == _placementTransitions) return;
+    _placementTransitions = enabled;
+    await _map.setOptions(MapOptions(enablePlacementTransitions: enabled));
+  }
+
+  /// Whether the app wants label placement transitions, as the map has them
+  /// on by default.
+  var _placementTransitions = true;
 
   /// Arms a demand that renders the map's next update, and waits for one
   /// when there is none yet.
   void demandFrame() {
-    if (_disposed || _paused || _pendingToken != null) return;
+    if (_disposed || _detached || _paused || _pendingToken != null) return;
     final token = _nextToken++;
     _pendingToken = token;
-    _session.demandFrame(
-      FrameDemand(flags: FrameDemandFlag.waitForUpdate, token: token),
-    );
+    try {
+      _map.demandFrame(
+        FrameDemand(flags: FrameDemandFlag.waitForUpdate, token: token),
+      );
+    } on MaplibreException catch (error) {
+      _pendingToken = null;
+      _recover('a frame demand failed: $error');
+    }
   }
 
   void _drainFrames() {
     if (_disposed) return;
     RenderFrameResult? result;
-    for (final candidate in _session.drainFrameResults()) {
+    for (final candidate in _map.drainFrameResults()) {
       if (candidate.token == _pendingToken) result = candidate;
     }
     if (result == null) return;
     _pendingToken = null;
     if (result.disposition == RenderResult.rendered) {
+      _recovery.succeeded();
       _completeCaptures();
       _showFrame(result);
       demandFrame();
     } else if (result.disposition == RenderResult.targetNotReady) {
       Timer(const Duration(milliseconds: 16), demandFrame);
+    } else if (result.disposition == RenderResult.failed) {
+      _recover(_map.getRenderFailure());
     } else {
       demandFrame();
     }
   }
 
+  /// Whether a recovery from a render failure is queued, see [_recover].
+  var _recovering = false;
+
+  /// Whether the canvas lost its WebGL context and has yet to get it back.
+  var _contextLost = false;
+
+  final _recovery = RenderRecovery();
+
+  /// Detaches the failed canvas and attaches it again after the map
+  /// reported a render failure. Failures in a row wait longer, see
+  /// [RenderRecovery], and a canvas that lost its WebGL context waits until
+  /// the browser restores it. The failure goes to `MapLibreLog`.
+  void _recover(String failure) {
+    if (_recovering || _disposed) return;
+    final delay = _recovery.failed();
+    if (delay == null) {
+      logError(
+        MapLogCategory.setup,
+        'rendering keeps failing, giving up: $failure',
+      );
+      return;
+    }
+    _recovering = true;
+    logError(
+      MapLogCategory.setup,
+      'rendering failed, attaching the canvas again: $failure',
+    );
+    if (!_contextLost) Timer(delay, () => unawaited(_reattach()));
+  }
+
+  Future<void> _reattach() async {
+    if (_disposed) return;
+    try {
+      if (!_detached) {
+        _detached = true;
+        _pendingToken = null;
+        await _map.detachTarget();
+      }
+      if (_disposed) return;
+      final extent = this.extent;
+      await _attach(_map, _canvas, extent, Wake(callback: _drainFrames));
+      _detached = false;
+      if (_extent != extent) {
+        _extent = extent;
+        await _map.resize(extent);
+      }
+    } on Object catch (error) {
+      logError(MapLogCategory.setup, 'attaching the canvas failed: $error');
+      _recovering = false;
+      _recover('the canvas did not attach');
+      return;
+    }
+    _recovering = false;
+    // A resize that came during the attach.
+    if (_pendingExtent != null && !_resizing) unawaited(_applyResizes());
+    demandFrame();
+  }
+
+  /// Keeps the browser from dropping the canvas's WebGL context for good,
+  /// so that it fires `webglcontextrestored`.
+  late final JSFunction _onContextLost = ((web.Event event) {
+    event.preventDefault();
+    _contextLost = true;
+  }).toJS;
+
+  late final JSFunction _onContextRestored = ((web.Event event) {
+    _contextLost = false;
+    if (_recovering && !_disposed) unawaited(_reattach());
+  }).toJS;
+
   void _showFrame(RenderFrameResult frame) {
     final onFrameShown = this.onFrameShown;
     if (_disposed || onFrameShown == null) return;
-    onFrameShown(_map.projectionCreate(view: frame.view), frame);
+    onFrameShown(_map.viewConverterCreate(view: frame.view), frame);
   }
 
   void _onEvents(List<RuntimeEvent> events) {
@@ -351,9 +469,7 @@ final class MapRenderer {
       // Paused, or between frames: a frame of its own.
       final token = _nextToken++;
       _pendingToken = token;
-      _session.demandFrame(
-        FrameDemand(flags: FrameDemandFlag.force, token: token),
-      );
+      _map.demandFrame(FrameDemand(flags: FrameDemandFlag.force, token: token));
     } else {
       // The pending demand waits for an update, which a repaint is.
       unawaited(_map.requestRepaint());
@@ -380,7 +496,7 @@ final class MapRenderer {
     return buffer.toDart.asUint8List();
   }
 
-  /// Releases the session, map and runtime.
+  /// Detaches the canvas and releases the map and runtime.
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
@@ -389,7 +505,9 @@ final class MapRenderer {
     }
     _captures.clear();
     web.window.removeEventListener('contextmenu', _onContextMenu);
-    await _session.release();
+    _canvas
+      ..removeEventListener('webglcontextlost', _onContextLost)
+      ..removeEventListener('webglcontextrestored', _onContextRestored);
     await _map.release();
     await _runtime.release();
     _loseContext(_canvas);
