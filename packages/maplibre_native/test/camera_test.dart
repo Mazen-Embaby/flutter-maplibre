@@ -2,7 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show EdgeInsets;
+import 'package:flutter/widgets.dart' show Alignment, EdgeInsets;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maplibre_native/src/extensions.dart';
 import 'package:maplibre_native/src/map_renderer.dart';
@@ -89,10 +89,10 @@ void main() {
       createTarget: (_) => OffscreenTarget(),
     );
     addTearDown(renderer.dispose);
-    final bounds = renderer.map.getSnapshot().bounds;
+    final settings = renderer.map.getSnapshot().cameraSettings;
     const options = MapOptions();
     // The map keeps the pitch in radians.
-    final actual = (bounds.maxPitch as mln.PitchLimitCurveVariant).value;
+    final actual = (settings.maxPitch as mln.PitchLimitCurveVariant).value;
     final expected =
         (options.maxPitch.toMln() as mln.PitchLimitCurveVariant).value;
     expect(actual.lowZoom, expected.lowZoom);
@@ -100,7 +100,7 @@ void main() {
     expect(actual.lowPitch, closeTo(expected.lowPitch, 1e-9));
     expect(actual.highPitch, closeTo(expected.highPitch, 1e-9));
     expect(actual.curve, expected.curve);
-    expect(bounds.bearing, options.bearingLimit.toMln());
+    expect(settings.bearing, options.bearingLimit.toMln());
   });
 
   test('pitch and bearing limits follow the zoom', () async {
@@ -212,9 +212,14 @@ void main() {
     });
   }
 
-  test('padding puts the center on a pitched, turned map', () async {
+  test('padding and focus put the center on a pitched, turned map', () async {
     final map = await create();
     const center = Geographic(lon: 11, lat: 47);
+    await map.setOptions(
+      mln.MapOptions(
+        padding: const EdgeInsets.only(top: 30, right: 100).toMln(),
+      ),
+    );
     await map.updateCamera(
       mln.CameraUpdate(
         camera: const CameraUpdatePosition(
@@ -222,16 +227,73 @@ void main() {
           zoom: 10,
           bearing: 30,
           pitch: 60,
-          padding: EdgeInsets.only(top: 30, right: 100),
         ).toMln(),
       ),
     );
-    final converter = map.viewConverterCreate(view: map.getSnapshot().view);
-    addTearDown(converter.dispose);
-    final pixel = converter.pixelsForLatLngs([center.toMln()]).single;
+    var pixel = map.pixelsForLatLngs([center.toMln()]).single;
     // The middle of the 100 by 70 pixels inside the padding.
     expect(pixel.x, closeTo(50, 1e-6));
     expect(pixel.y, closeTo(65, 1e-6));
+
+    await map.updateCamera(
+      mln.CameraUpdate(
+        camera: const CameraUpdatePosition(focus: Alignment(-0.5, 0.5)).toMln(),
+      ),
+    );
+    pixel = map.pixelsForLatLngs([center.toMln()]).single;
+    // A quarter from the left and three quarters down that area.
+    expect(pixel.x, closeTo(25, 1e-6));
+    expect(pixel.y, closeTo(82.5, 1e-6));
+    expect(
+      map.getSnapshot().view.camera.focus.toAlignment(),
+      const Alignment(-0.5, 0.5),
+    );
+  });
+
+  test('a focus outside the area and negative insets are clamped', () async {
+    final map = await create();
+    await map.setOptions(
+      mln.MapOptions(
+        padding: const EdgeInsets.only(top: 10, bottom: -20).toMln(),
+      ),
+    );
+    await map.updateCamera(
+      mln.CameraUpdate(
+        camera: const CameraUpdatePosition(focus: Alignment(-3, 1.2)).toMln(),
+      ),
+    );
+    final snapshot = map.getSnapshot();
+    expect(snapshot.view.camera.focus.toAlignment(), Alignment.bottomLeft);
+    expect(snapshot.view.viewport.padding.bottom, 0);
+    expect(snapshot.view.viewport.padding.top, 10);
+  });
+
+  test('the momentum of a map turns off and back to its defaults', () async {
+    final map = await create();
+    final defaults = map.getSnapshot().cameraSettings.momentum;
+    expect(defaults.pan.data, isA<mln.AxisMomentumDataFriction>());
+    const none = mln.AxisMomentum(data: mln.AxisMomentumDataNone());
+    await map.setOptions(
+      const mln.MapOptions(
+        momentum: mln.CameraMomentum(
+          pan: none,
+          zoom: none,
+          bearing: none,
+          pitch: none,
+        ),
+      ),
+    );
+    expect(
+      map.getSnapshot().cameraSettings.momentum.pan.data,
+      isA<mln.AxisMomentumDataNone>(),
+    );
+    await map.setOptions(mln.MapOptions(momentum: defaults));
+    // AxisMomentum has no value equality.
+    double halfLife(mln.AxisMomentum axis) =>
+        (axis.data as mln.AxisMomentumDataFriction).value.halfLifeMs;
+    final restored = map.getSnapshot().cameraSettings.momentum;
+    expect(halfLife(restored.pan), halfLife(defaults.pan));
+    expect(restored.zoom.maxSpeed, defaults.zoom.maxSpeed);
   });
 
   test('lookAt from right above keeps the bearing', () async {

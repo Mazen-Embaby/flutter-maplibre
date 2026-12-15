@@ -12,7 +12,7 @@ MapStyle _json(String json) => MapStyle.json(json);
 CameraUpdate _position(double zoom) => CameraUpdate.position(zoom: zoom);
 CameraUpdate _bounds(double north) => CameraUpdate.bounds(
   GeoBox(west: -10, south: -5, east: 10, north: north),
-  padding: const EdgeInsets.all(8),
+  margin: const EdgeInsets.all(8),
 );
 MapOptions _options(String asset) => MapOptions(
   style: MapStyle.asset(asset),
@@ -82,6 +82,29 @@ void main() {
       );
     });
 
+    test('fits compare by margin and focus', () {
+      expect(
+        const CameraUpdate.bounds(bounds, margin: EdgeInsets.all(8)),
+        isNot(const CameraUpdate.bounds(bounds)),
+      );
+      expect(
+        const CameraUpdate.bounds(bounds, focus: Alignment(0, 0.5)),
+        isNot(const CameraUpdate.bounds(bounds)),
+      );
+      expect(
+        const CameraUpdate.position(focus: Alignment(0, 0.5)),
+        isNot(const CameraUpdate.position()),
+      );
+      expect(
+        const CameraUpdate.bounds(bounds, focus: Alignment(0, 0.5)).toString(),
+        contains('focus: Alignment(0.0, 0.5)'),
+      );
+      expect(
+        const CameraUpdate.points([Geographic(lon: 1, lat: 2)]).toString(),
+        contains('margin: EdgeInsets.zero'),
+      );
+    });
+
     test('points compare by their list and fit into their bounds', () {
       const points = CameraUpdate.points([
         Geographic(lon: 4, lat: -2),
@@ -129,7 +152,7 @@ void main() {
         bearing: 4,
         pitch: 5,
         roll: 6,
-        padding: EdgeInsets.only(top: 7),
+        focus: Alignment(0.5, -0.5),
         fieldOfView: 8,
         centerAltitude: 9,
       );
@@ -141,7 +164,7 @@ void main() {
           bearing: 4,
           pitch: 5,
           roll: 6,
-          padding: EdgeInsets.only(top: 7),
+          focus: Alignment(0.5, -0.5),
           fieldOfView: 8,
           centerAltitude: 9,
         ),
@@ -327,7 +350,7 @@ void main() {
       expect(
         camera.toString(),
         'CameraPosition(center: Geographic(lon: 12.0, lat: 2.0), zoom: 2.0, '
-        'bearing: 213.0, pitch: 12.0, roll: 0.0, padding: EdgeInsets.zero, '
+        'bearing: 213.0, pitch: 12.0, roll: 0.0, focus: Alignment.center, '
         'fieldOfView: 36.86989764584402, centerAltitude: 0.0)',
       );
     });
