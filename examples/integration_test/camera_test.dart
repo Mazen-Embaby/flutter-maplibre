@@ -229,6 +229,82 @@ void runTests() {
       });
     }
 
+    testWidgets('a new padding with PaddingKeep.picture keeps the picture', (
+      tester,
+    ) async {
+      final map = await pumpMap(tester, options: offlineOptions());
+      await map.waitForLatestFrame();
+      final lngLat = map.controller.getCamera().center;
+      await map.setOptions(
+        offlineOptions(
+          padding: const EdgeInsets.only(left: 200),
+          paddingKeep: PaddingKeep.picture,
+        ),
+      );
+      // The location under the new focus becomes the center, and the old
+      // center stays where it was on the screen.
+      await map.pumpUntil(
+        () => map.controller.getCamera().center.lon != lngLat.lon,
+        reason: () => 'center at ${map.controller.getCamera().center}',
+      );
+      await map.waitForLatestFrame();
+      final old = map.controller.toScreenLocation(lngLat);
+      expect(old.dx, closeTo(map.center.dx, 1));
+      expect(old.dy, closeTo(map.center.dy, 1));
+      final center = map.controller.toScreenLocation(
+        map.controller.getCamera().center,
+      );
+      expect(center.dx, closeTo(map.center.dx + 100, 1));
+    });
+
+    testWidgets('fitting bounds around a center keeps the center', (
+      tester,
+    ) async {
+      final map = await pumpMap(tester, options: offlineOptions());
+      const bounds = GeoBox(west: 0, south: 0, east: 10, north: 10);
+      const center = Geographic(lon: 1, lat: 1);
+      await map.controller.moveCamera(
+        const CameraUpdate.bounds(bounds, center: center),
+      );
+      await map.waitForLatestFrame();
+      final camera = map.controller.getCamera();
+      expect(camera.center.lon, closeTo(center.lon, 1e-6));
+      expect(camera.center.lat, closeTo(center.lat, 1e-6));
+      final northEast = map.controller.toScreenLocation(
+        Geographic(lon: bounds.east, lat: bounds.north),
+      );
+      expect(northEast.dx, lessThanOrEqualTo(map.size.width + 1));
+      expect(northEast.dy, greaterThanOrEqualTo(-1));
+    });
+
+    testWidgets('a non-finite oblique offset keeps the projection', (
+      tester,
+    ) async {
+      final messages = <MapLogMessage>[];
+      MapLibreLog.onMessage = messages.add;
+      addTearDown(() => MapLibreLog.onMessage = null);
+      // mln-rs rejects a whole options call with a non-finite offset, so
+      // the padding of the same call shows that the call went through.
+      final map = await pumpMap(
+        tester,
+        options: offlineOptions(
+          padding: const EdgeInsets.only(left: 200),
+          cameraProjection: const CameraProjection.oblique(
+            heightOffset: Offset(double.nan, 0),
+          ),
+        ),
+      );
+      await map.waitForLatestFrame();
+      final center = map.controller.toScreenLocation(
+        map.controller.getCamera().center,
+      );
+      expect(center.dx, closeTo(map.center.dx + 100, 1));
+      expect(
+        messages.map((message) => message.message),
+        contains(contains("isn't finite")),
+      );
+    });
+
     testWidgets('fitting bounds fits them inside the padding', (tester) async {
       final map = await pumpMap(
         tester,
