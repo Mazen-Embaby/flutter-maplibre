@@ -20,8 +20,14 @@
   always decode.
 - `MapOptions.localIdeographFontFamily` is now the `bool`
   `MapOptions.localIdeographs`, on by default.
-- `MapGestures.rotateThreshold` is in logical pixels (25 by default), and a
-  secondary drag turns the map the same way above and below the center.
+- `MapGestures.fling` is replaced by `MapOptions.momentum`, the glide of
+  each camera axis after a release (`CameraMomentum`, `AxisMomentum`).
+- `MapGestures` takes one options class per gesture (`PinchGesture`,
+  `TapZoomGesture`, …) instead of a `bool`, and `null` turns a gesture off.
+  The options set the zoom levels, speeds and anchors of each gesture.
+- `PinchGesture.rotateThreshold` (was `MapGestures.rotateThreshold`) is in
+  logical pixels (25 by default), and a secondary drag turns the map the
+  same way above and below the center.
 - `GestureCameraSink` and `MapGestureDetector` are removed from the platform
   interface; a platform builds its detector in
   `MapLibreMapState.gestureDetector`.
@@ -45,6 +51,9 @@
 
 ### Features
 
+- `MapOptions.elasticity`, `detents` and `notches` tune how gestures
+  stretch past limits, stick to values such as north, and report
+  `onCameraNotch` for haptic feedback.
 - The globe and vertical perspective projections and the style's light on
   every platform.
 - `MapLibreMap.preload()` loads the map library on web before the first map.

@@ -53,6 +53,18 @@ class MapLibreMapStateNative extends MapLibreMapState {
   /// [_applyOptions].
   CameraProjection _cameraProjection = const CameraProjection.perspective();
 
+  /// The [MapOptions.momentum] that the map has, see [_applyOptions].
+  CameraMomentum _momentum = const CameraMomentum();
+
+  /// The [MapOptions.elasticity] that the map has, see [_applyOptions].
+  CameraElasticity _elasticity = const CameraElasticity();
+
+  /// The [MapOptions.detents] that the map has, see [_applyOptions].
+  CameraDetents _detents = const CameraDetents();
+
+  /// The [MapOptions.notches] that the map has, see [_applyOptions].
+  CameraNotches _notches = const CameraNotches();
+
   /// The view of the map frame on screen. The map image trails the latest
   /// camera by a frame or two, so [camera] and screen locations follow this
   /// one, and widgets over the map stay on what they mark. Null before the
@@ -230,7 +242,6 @@ class MapLibreMapStateNative extends MapLibreMapState {
           if (mounted) setState(() {});
         };
       _syncSleep();
-      _gestures.applyFling();
       setState(() {
         camera = _readCamera();
         isInitialized = true;
@@ -324,6 +335,10 @@ class MapLibreMapStateNative extends MapLibreMapState {
     // north without pitch, so setting them moves no camera.
     _padding = options.padding;
     _globePanMode = options.globePanMode;
+    _momentum = options.momentum;
+    _elasticity = options.elasticity;
+    _detents = options.detents;
+    _notches = options.notches;
     if (_isFinite(options.cameraProjection)) {
       _cameraProjection = options.cameraProjection;
     }
@@ -335,6 +350,10 @@ class MapLibreMapStateNative extends MapLibreMapState {
         padding: _padding.toMln(),
         globePanMode: _globePanMode.toMln(),
         cameraProjection: _cameraProjection.toMln(),
+        momentum: _momentum.toMln(),
+        elasticity: _elasticity.toMln(),
+        detents: _detents.toMln(),
+        notches: _notches.toMln(),
       ),
     );
     final initCamera = initialCamera;
@@ -394,8 +413,9 @@ class MapLibreMapStateNative extends MapLibreMapState {
   /// The options of [options] that aren't camera constraints and changed
   /// since the map got them, or null when none changed. They apply at once,
   /// also before the first style: only a terrain, which comes with a style,
-  /// clamps the center, and the visible area, globe panning and projection
-  /// limit no camera.
+  /// clamps the center, and the visible area, globe panning, projection and
+  /// the gesture feel (momentum, elasticity, detents, notches) limit no
+  /// camera.
   mln.MapOptions? _takeViewChanges(MapOptions options) {
     final clamped = options.centerClampedToGround;
     final clampedChanged = clamped != _centerClampedToGround;
@@ -412,10 +432,26 @@ class MapLibreMapStateNative extends MapLibreMapState {
     final projectionChanged =
         projection != _cameraProjection && _isFinite(projection);
     if (projectionChanged) _cameraProjection = projection;
+    final momentum = options.momentum;
+    final momentumChanged = momentum != _momentum;
+    _momentum = momentum;
+    final elasticity = options.elasticity;
+    final elasticityChanged = elasticity != _elasticity;
+    _elasticity = elasticity;
+    final detents = options.detents;
+    final detentsChanged = detents != _detents;
+    _detents = detents;
+    final notches = options.notches;
+    final notchesChanged = notches != _notches;
+    _notches = notches;
     if (!clampedChanged &&
         !paddingChanged &&
         !globePanModeChanged &&
-        !projectionChanged) {
+        !projectionChanged &&
+        !momentumChanged &&
+        !elasticityChanged &&
+        !detentsChanged &&
+        !notchesChanged) {
       return null;
     }
     return mln.MapOptions(
@@ -424,6 +460,10 @@ class MapLibreMapStateNative extends MapLibreMapState {
       paddingKeep: paddingChanged ? options.paddingKeep.toMln() : null,
       globePanMode: globePanModeChanged ? globePanMode.toMln() : null,
       cameraProjection: projectionChanged ? projection.toMln() : null,
+      momentum: momentumChanged ? momentum.toMln() : null,
+      elasticity: elasticityChanged ? elasticity.toMln() : null,
+      detents: detentsChanged ? detents.toMln() : null,
+      notches: notchesChanged ? notches.toMln() : null,
     );
   }
 
@@ -594,6 +634,15 @@ class MapLibreMapStateNative extends MapLibreMapState {
             overscaledZ: tile.overscaledZ,
           ),
         );
+      case mln.RuntimeEventType.mapCameraNotch:
+        final onCameraNotch = effectiveWidget.onCameraNotch;
+        final notch = switch (event.payload) {
+          mln.RuntimeEventPayloadCameraNotch(:final value) =>
+            value.toMapEvent(),
+          _ => null,
+        };
+        if (onCameraNotch == null || notch == null) return;
+        onCameraNotch(notch);
       case mln.RuntimeEventType.mapRenderFrameFinished:
         final onRenderFrame = effectiveWidget.onRenderFrame;
         final frame = switch (event.payload) {
@@ -1265,17 +1314,6 @@ class _NativeGestures implements MapGestureTarget {
 
   mln.GestureOptions? _options;
 
-  /// Whether a released gesture glides, see [MapGestures.fling], and whether
-  /// the map glides now: the map's default momentum glides.
-  bool? _fling;
-  var _mapFlings = true;
-
-  /// The map's default momentum, from before [applyFling] turned it off.
-  mln.CameraMomentum? _defaultMomentum;
-
-  /// The momentum of a map without glides.
-  static const _noMomentum = mln.AxisMomentum(data: mln.AxisMomentumDataNone());
-
   @override
   ValueSetter<mln.GestureResult>? onResult;
 
@@ -1326,45 +1364,6 @@ class _NativeGestures implements MapGestureTarget {
     if (options == _options) return;
     _options = options;
     _recognizer?.setOptions(options);
-  }
-
-  @override
-  bool get fling => _fling ?? true;
-
-  @override
-  set fling(bool fling) {
-    _fling = fling;
-    applyFling();
-  }
-
-  /// Turns the map's glide after a released gesture on or off, as [_fling]
-  /// says, once the map is built: its snapshot holds the default momentum
-  /// only then. The glide belongs to the map, not to the recognizer.
-  void applyFling() {
-    final map = _state._map;
-    final fling = _fling;
-    if (map == null ||
-        _state._renderer == null ||
-        fling == null ||
-        fling == _mapFlings) {
-      return;
-    }
-    if (!fling) {
-      _defaultMomentum ??= map.getSnapshot().cameraSettings.momentum;
-    }
-    _mapFlings = fling;
-    map.discarding.setOptions(
-      mln.MapOptions(
-        momentum: fling
-            ? _defaultMomentum
-            : const mln.CameraMomentum(
-                pan: _noMomentum,
-                zoom: _noMomentum,
-                bearing: _noMomentum,
-                pitch: _noMomentum,
-              ),
-      ),
-    );
   }
 
   @override

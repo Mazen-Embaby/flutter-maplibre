@@ -12,16 +12,38 @@
   `MapInteractions` allows the `pan`, `zoom`, `rotate` and `pitch` movements
   and whose `InteractionBindings` bind inputs that can't enable a disallowed
   movement. The input names are Flutter's (`pinch`, `scrollWheel`,
-  `doubleTapDrag`, `fling`) rather than Compose's (`transform`, `scroll`,
-  `tapDrag`, momentum), and `secondaryDrag` matches `onSecondaryClick`. Both
+  `doubleTapDrag`) rather than Compose's (`transform`, `scroll`,
+  `tapDrag`), and `secondaryDrag` matches `onSecondaryClick`. Both
   options become the options of the map's gesture recognizer
   (`MapGesturesExt.toMln`); everything else, such as snaps and slops, keeps
-  the recognizer's defaults. The glide after a release is camera behavior of
-  the map in mln-rs, not of the recognizer: `fling` false sets
-  `MapOptions.momentum` to none on every axis, and true restores the map's
-  default momentum, read from its snapshot before the first change. A new
-  gesture, or an option such as cooperative gestures for maps in a scrolling
-  list, is a new optional field, not a breaking change.
+  the recognizer's defaults. A new gesture, or an option such as cooperative
+  gestures for maps in a scrolling list, is a new optional field, not a
+  breaking change.
+- **Each `MapGestures` field is a const options class of its gesture
+  (`PinchGesture`, `TapZoomGesture`, …), and `null` turns the gesture
+  off**, as in mln-rs, whose recognizer takes options per gesture
+  (`GestureDragOptions`, `GesturePinchOptions`, …). The user chose this
+  over flat `bool` switches with the tuning beside them, so that an option
+  can't be set for a gesture that is off. The defaults equal what
+  `gestureResolveOptions()` reports, checked by a unit test. The fields
+  follow the Flutter input, not the mln-rs grouping: `secondaryDrag` sets
+  the rotate fields of the mln-rs drag, `twoFingerDrag` the pinch pitch.
+  The scroll wheel and keyboard options are the detector's own, because the
+  detector does those steps itself. `MapPlugin.gestures` only turns
+  gestures off; the options of the map's own `MapOptions.gestures` stay.
+- **The glide after a release is `MapOptions.momentum`, a `CameraMomentum`
+  with an `AxisMomentum` per axis (friction, curve or none), as in mln-rs,
+  where it is camera behavior of the map, not of the recognizer.** The
+  Dart defaults (`AxisMomentum.standardPan`, …) equal the mln-rs defaults,
+  which a unit test compares with a new map's, so the map state sends the
+  momentum without reading the map's snapshot first.
+- **Elasticity, detents and notches are `MapOptions` too
+  (`CameraElasticity`, `CameraDetents`, `CameraNotches`), with `null` or
+  an empty list for an axis that is off, and the mln-rs defaults, which a
+  unit test compares with a new map's.** They are camera behavior of the
+  map in mln-rs, like the momentum. A notch reports
+  `MapLibreMap.onCameraNotch`; the map asks mln-rs for the event only while
+  a callback is set.
 - **Drags are map events, and annotation layers build feature dragging on
   them (#544, #151).** `MapGestureDetector` reports `onDragStart` (where the
   pointer went down), `onDrag` and `onDragEnd` for one-finger and
@@ -183,11 +205,11 @@
   JS: arrows pan 100 px, `+` and `-` zoom one level (two with Shift), Shift
   + left and right rotate 15° and Shift + up and down tilt 10°. A touch
   doesn't focus the map, so it doesn't close the on-screen keyboard. A turn
-  slows down within 12° of north (the recognizer's north detent), and a
+  slows down within 12° of north (the default `MapOptions.detents`), and a
   drag or fling past `maxBounds` or the edge of the world rubber-bands up
   to 120 px and springs back on release; camera calls keep to the limits.
 - **A pinch rotates only after its fingers travel
-  `MapGestures.rotateThreshold` logical pixels (default 25) along their
+  `PinchGesture.rotateThreshold` logical pixels (default 25) along their
   circle**, the recognizer's `pinchRotateThreshold`, as GL JS; zoom and pan
   are never held back.
 - **A long click is the recognizer's long press**, a hold of one pointer

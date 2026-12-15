@@ -254,29 +254,89 @@ options decide what they do, and everything is on by default:
 
 - `movements` takes a `MapMovements`: what the user may change, with any
   gesture: `pan`, `zoom`, `rotate` and `pitch`.
-- `gestures` takes a `MapGestures`: which gestures work. Each one moves the
-  camera only along the movements that are on.
+- `gestures` takes a `MapGestures`: which gestures work, each with its own
+  options class. `null` turns a gesture off. Each gesture moves the camera
+  only along the movements that are on.
 
-| Gesture switch  | Gesture                                                       | Moves             |
-|-----------------|---------------------------------------------------------------|-------------------|
-| `drag`          | Drag with one finger or the left mouse button                 | pan               |
-| `fling`         | Keep moving after a fast drag or pinch                        | pan               |
-| `pinch`         | Move, spread or twist two fingers on the screen or a trackpad | pan, zoom, rotate |
-| `scrollWheel`   | Scroll wheel                                                  | zoom              |
-| `doubleTap`     | Double tap or double click                                    | zoom              |
-| `doubleTapDrag` | Double tap and drag up or down                                | zoom              |
-| `twoFingerTap`  | Tap with two fingers at once to zoom out                      | zoom              |
-| `secondaryDrag` | Drag with the right mouse button or Ctrl + left button        | rotate, pitch     |
-| `twoFingerDrag` | Drag two fingers side by side up or down                      | pitch             |
-| `boxZoom`       | Shift + drag with the left mouse button; Escape cancels       | pan, zoom         |
-| `keyboard`      | Arrow keys, `+` and `-`; with Shift, arrows rotate and tilt   | pan, zoom, rotate, pitch |
+| Field           | Options                | Gesture                                                       | Moves             |
+|-----------------|------------------------|---------------------------------------------------------------|-------------------|
+| `drag`          | `DragGesture`          | Drag with one finger or the left mouse button                 | pan               |
+| `pinch`         | `PinchGesture`         | Move, spread or twist two fingers on the screen or a trackpad | pan, zoom, rotate |
+| `scrollWheel`   | `ScrollWheelGesture`   | Scroll wheel                                                  | zoom              |
+| `doubleTap`     | `TapZoomGesture`       | Double tap or double click to zoom in one level               | zoom              |
+| `doubleTapDrag` | `TapDragGesture`       | Double tap and drag up or down                                | zoom              |
+| `twoFingerTap`  | `TapZoomGesture`       | Tap with two fingers at once to zoom out one level            | zoom              |
+| `secondaryDrag` | `SecondaryDragGesture` | Drag with the right mouse button or Ctrl + left button        | rotate, pitch     |
+| `twoFingerDrag` | `TwoFingerDragGesture` | Drag two fingers side by side up or down                      | pitch             |
+| `boxZoom`       | `BoxZoomGesture`       | Shift + drag with the left mouse button; Escape cancels       | pan, zoom         |
+| `keyboard`      | `KeyboardGesture`      | Arrow keys, `+` and `-`; with Shift, arrows rotate and tilt   | pan, zoom, rotate, pitch |
 
-The keyboard moves the map once a mouse click on it gave it the focus.
+The options set how far a gesture moves the camera, such as the zoom levels
+of a double tap or the degrees per pixel of a secondary drag, and its
+anchor: `GestureAnchor.focalPoint` keeps the point under the fingers in
+place, `GestureAnchor.cameraCenter` the center of the map. The defaults are
+the ones of mln-rs. The keyboard moves the map once a mouse click on it
+gave it the focus.
 
 A pinch rotates the map only once its fingers travel more than
-`MapGestures.rotateThreshold` logical pixels along their circle, 25 by
+`PinchGesture.rotateThreshold` logical pixels along their circle, 25 by
 default, so that zooming and panning with two fingers doesn't turn the map
 by accident. Set it to 0 to rotate right away.
+
+After a drag, pinch or turn is released, the camera glides on along each
+axis by the `MapOptions.momentum`: friction slows it down like a puck on
+ice, a curve glides like an Android scroll view, and `AxisMomentum.none()`
+stops that axis with the finger. The defaults are the ones of mln-rs.
+
+```dart
+MapOptions(
+  // Pans glide twice as long; zoom, bearing and pitch stop with the fingers.
+  momentum: CameraMomentum.none(
+    pan: .friction(
+      stopSpeed: 10,
+      minSpeed: 200,
+      halfLife: Duration(milliseconds: 280),
+    ),
+  ),
+)
+
+// No glide at all.
+MapOptions(momentum: CameraMomentum.none())
+```
+
+Three more options shape how gestures feel. Camera calls of the app ignore
+all three.
+
+- `elasticity` (`CameraElasticity`): how far a gesture may push the camera
+  past `minZoom`, `maxZoom`, the pitch limits, a locked bearing or
+  `maxBounds` before it springs back, per axis. A `null` axis stops hard at
+  its limit, and `CameraElasticity.none()` turns all of it off.
+- `detents` (`CameraDetents`): values that a gesture slows down at and that
+  a gesture or glide ending close by snaps to. By default a turn sticks to
+  north within 12° and snaps to it within 7°.
+- `notches` (`CameraNotches`): values that report `onCameraNotch` when a
+  gesture or its glide crosses them, to play haptic or sound feedback. By
+  default only north reports. The event says the axis, the value, the
+  `kind` that you gave the notch, and whether the glide crossed it.
+
+```dart
+MapLibreMap(
+  options: MapOptions(
+    // Pinches stick to whole zoom levels.
+    detents: CameraDetents(
+      zoom: AxisDetent(
+        spacing: 1,
+        width: 0.1,
+        strength: 0.5,
+        snapTolerance: 0.1,
+      ),
+    ),
+    // A tick at every zoom level, and another one at north.
+    notches: CameraNotches(zoom: [AxisNotch(spacing: 1, kind: 1)]),
+  ),
+  onCameraNotch: (event) => HapticFeedback.selectionClick(),
+)
+```
 
 A map inside a scroll view takes every drag that starts on it while it can
 pan; the scroll view only gets the drags that the map can't do, such as all
@@ -287,14 +347,18 @@ the map and doesn't scroll the view.
 MapOptions(
   // No tilting and no rotating.
   movements: MapMovements(pitch: false, rotate: false),
-  // No scroll wheel zoom; pinching still zooms.
-  gestures: MapGestures(scrollWheel: false),
+  // No scroll wheel zoom; pinching still zooms. A double tap zooms in two
+  // levels, around the center of the map.
+  gestures: MapGestures(
+    scrollWheel: null,
+    doubleTap: TapZoomGesture(zoomLevels: 2, anchor: .cameraCenter),
+  ),
 )
 
 // Only pan, by dragging.
 MapOptions(
   movements: MapMovements.none(pan: true),
-  gestures: MapGestures.none(drag: true),
+  gestures: MapGestures.none(drag: DragGesture()),
 )
 ```
 

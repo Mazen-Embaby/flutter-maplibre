@@ -498,9 +498,8 @@ void main() {
     test('turns every gesture on by default and off with none', () {
       const all = MapGestures();
       const none = MapGestures.none();
-      List<bool> values(MapGestures g) => [
+      List<Object?> values(MapGestures g) => [
         g.drag,
-        g.fling,
         g.pinch,
         g.scrollWheel,
         g.doubleTap,
@@ -511,42 +510,221 @@ void main() {
         g.boxZoom,
         g.keyboard,
       ];
-      expect(values(all), everyElement(isTrue));
-      expect(values(none), everyElement(isFalse));
+      expect(values(all), everyElement(isNotNull));
+      expect(values(none), everyElement(isNull));
+      expect(all.doubleTap, const TapZoomGesture(zoomLevels: 1));
+      expect(all.twoFingerTap, const TapZoomGesture(zoomLevels: -1));
       expect(
-        const MapGestures.none(drag: true),
+        const MapGestures.none(drag: DragGesture()),
         const MapGestures(
-          fling: false,
-          pinch: false,
-          scrollWheel: false,
-          doubleTap: false,
-          doubleTapDrag: false,
-          twoFingerTap: false,
-          secondaryDrag: false,
-          twoFingerDrag: false,
-          boxZoom: false,
-          keyboard: false,
+          pinch: null,
+          scrollWheel: null,
+          doubleTap: null,
+          doubleTapDrag: null,
+          twoFingerTap: null,
+          secondaryDrag: null,
+          twoFingerDrag: null,
+          boxZoom: null,
+          keyboard: null,
         ),
       );
     });
 
     test('compares by value', () {
-      const a = MapGestures(scrollWheel: false);
-      final b = const MapGestures().copyWith(scrollWheel: false);
+      const a = MapGestures(pinch: PinchGesture(rotateThreshold: 0));
+      // A non-constant instance, to compare by value and not by identity.
+      final b = MapGestures(pinch: PinchGesture(rotateThreshold: zero()));
       expect(a, b);
       expect(a.hashCode, b.hashCode);
       expect(a, isNot(const MapGestures()));
-      expect(a.toString(), contains('scrollWheel: false'));
+      expect(a.toString(), contains('rotateThreshold: 0'));
+      expect(
+        const MapGestures(scrollWheel: null).toString(),
+        contains('scrollWheel: null'),
+      );
     });
 
-    test('waits for a 25 px twist before rotating by default', () {
-      expect(const MapGestures().rotateThreshold, 25);
-      expect(const MapGestures.none().rotateThreshold, 25);
-      final a = const MapGestures().copyWith(rotateThreshold: 0);
-      expect(a.rotateThreshold, 0);
-      expect(a, isNot(const MapGestures()));
-      expect(a, const MapGestures(rotateThreshold: 0));
-      expect(a.toString(), contains('rotateThreshold: 0'));
+    test('each gesture compares by value', () {
+      final pairs = <(Object, Object)>[
+        (const PinchGesture(), const PinchGesture(rotateDuringZoom: false)),
+        (
+          const PinchGesture(),
+          const PinchGesture(zoomAnchor: GestureAnchor.cameraCenter),
+        ),
+        (const ScrollWheelGesture(), const ScrollWheelGesture(zoomPerPixel: 1)),
+        (
+          const TapZoomGesture(zoomLevels: 1),
+          const TapZoomGesture(
+            zoomLevels: 1,
+            anchor: GestureAnchor.cameraCenter,
+          ),
+        ),
+        (const TapDragGesture(), const TapDragGesture(zoomPerPixel: 1)),
+        (
+          const SecondaryDragGesture(),
+          const SecondaryDragGesture(pitchPerPixel: 0),
+        ),
+        (
+          const TwoFingerDragGesture(),
+          const TwoFingerDragGesture(pitchPerPixel: 1),
+        ),
+        (const BoxZoomGesture(), const BoxZoomGesture(duration: Duration.zero)),
+        (const KeyboardGesture(), const KeyboardGesture(panPixels: 1)),
+      ];
+      for (final (a, b) in pairs) {
+        expect(a, isNot(b));
+        expect(a.toString(), isNot(b.toString()));
+      }
+      expect(const DragGesture(), const DragGesture());
+      expect(const DragGesture().hashCode, const DragGesture().hashCode);
+    });
+  });
+
+  group('camera feel', () {
+    test('defaults to the stretch of mln-rs and none stops hard', () {
+      const elasticity = CameraElasticity();
+      expect(elasticity.zoom, AxisElasticity.standardZoom);
+      expect(elasticity.pan, AxisElasticity.standardPan);
+      expect(AxisElasticity.standardPitch.resistance, 0.5);
+      expect(AxisElasticity.standardBearing.maxOverscroll, 15);
+      expect(const MapOptions().elasticity, elasticity);
+      const none = CameraElasticity.none(pan: AxisElasticity.standardPan);
+      expect([none.zoom, none.pitch, none.bearing], everyElement(isNull));
+      expect(none, isNot(elasticity));
+      expect(
+        AxisElasticity(maxOverscroll: one()),
+        const AxisElasticity(maxOverscroll: 1),
+      );
+      expect(
+        AxisElasticity(maxOverscroll: one()).hashCode,
+        const AxisElasticity(maxOverscroll: 1).hashCode,
+      );
+      expect(elasticity.toString(), contains('maxOverscroll: 120'));
+    });
+
+    test('stops only at north by default', () {
+      const detents = CameraDetents();
+      expect(detents.bearing, AxisDetent.standardBearing);
+      expect([detents.zoom, detents.pitch], everyElement(isNull));
+      expect(const MapOptions().detents, detents);
+      expect(const CameraDetents.none().bearing, isNull);
+      expect(AxisDetent(spacing: one()), const AxisDetent(spacing: 1));
+      expect(
+        const AxisDetent(spacing: 1),
+        isNot(const AxisDetent(spacing: 1, snapDuration: Duration.zero)),
+      );
+      expect(detents.toString(), contains('snapTolerance: 7.0'));
+    });
+
+    test('notches north by default and compares lists by value', () {
+      const notches = CameraNotches();
+      expect(notches.bearing, [const AxisNotch(spacing: 360)]);
+      expect(notches.zoom, isEmpty);
+      expect(const MapOptions().notches, notches);
+      expect(const CameraNotches.none().bearing, isEmpty);
+      final built = CameraNotches(bearing: [AxisNotch(spacing: one() * 360)]);
+      expect(built, notches);
+      expect(built.hashCode, notches.hashCode);
+      expect(
+        const CameraNotches(zoom: [AxisNotch(spacing: 1, kind: 2)]),
+        isNot(notches),
+      );
+      expect(notches.toString(), contains('kind: 0'));
+    });
+
+    test('takes part in the equality of MapOptions', () {
+      expect(
+        const MapOptions(elasticity: CameraElasticity.none()),
+        isNot(const MapOptions()),
+      );
+      expect(
+        const MapOptions(detents: CameraDetents.none()),
+        isNot(const MapOptions()),
+      );
+      expect(
+        const MapOptions(notches: CameraNotches.none()),
+        isNot(const MapOptions()),
+      );
+      expect(
+        const MapOptions(notches: CameraNotches.none()).hashCode,
+        const MapOptions(notches: CameraNotches.none()).hashCode,
+      );
+    });
+
+    test('a notch event describes itself', () {
+      const event = MapEventCameraNotch(
+        axis: CameraAxis.zoom,
+        value: 3,
+        kind: 1,
+        momentum: true,
+      );
+      expect(event.toString(), contains('CameraAxis.zoom'));
+      expect(event.toString(), contains('momentum: true'));
+    });
+  });
+
+  group('CameraMomentum', () {
+    test('defaults to the standard glide and none turns it off', () {
+      const momentum = CameraMomentum();
+      expect(momentum.pan, AxisMomentum.standardPan);
+      expect(momentum.zoom, AxisMomentum.standardZoom);
+      expect(momentum.bearing, AxisMomentum.standardBearing);
+      expect(momentum.pitch, AxisMomentum.standardPitch);
+      expect(const MapOptions().momentum, momentum);
+      const none = CameraMomentum.none();
+      for (final axis in [none.pan, none.zoom, none.bearing, none.pitch]) {
+        expect(axis, const AxisMomentum.none());
+      }
+      expect(none, isNot(momentum));
+      expect(const MapOptions(momentum: none), isNot(const MapOptions()));
+    });
+
+    test('compares by value', () {
+      const friction = AxisMomentum.friction(
+        stopSpeed: 2,
+        halfLife: Duration(milliseconds: 300),
+        maxDistance: 100,
+      );
+      expect(
+        friction,
+        const AxisMomentumFriction(
+          stopSpeed: 2,
+          halfLife: Duration(milliseconds: 300),
+          maxDistance: 100,
+        ),
+      );
+      expect(friction, isNot(const AxisMomentum.friction(stopSpeed: 2)));
+      const curve = AxisMomentum.curve(
+        referenceSpeed: 1000,
+        duration: Duration(milliseconds: 500),
+        durationExponent: 0.5,
+      );
+      expect((curve as AxisMomentumCurve).easing, Curves.easeOutCubic);
+      expect(
+        curve.hashCode,
+        const AxisMomentumCurve(
+          referenceSpeed: 1000,
+          duration: Duration(milliseconds: 500),
+          durationExponent: 0.5,
+        ).hashCode,
+      );
+      expect(
+        curve,
+        isNot(
+          const AxisMomentum.curve(
+            referenceSpeed: 1000,
+            duration: Duration(milliseconds: 500),
+            durationExponent: 0.5,
+            easing: Curves.easeOutQuad,
+          ),
+        ),
+      );
+      final momentum = const CameraMomentum().copyWith(pan: friction);
+      expect(momentum, const CameraMomentum(pan: friction));
+      expect(momentum.hashCode, const CameraMomentum(pan: friction).hashCode);
+      expect(momentum.toString(), contains('stopSpeed: 2.0'));
+      expect(curve.toString(), contains('referenceSpeed: 1000.0'));
+      expect(const AxisMomentum.none().toString(), 'AxisMomentum.none()');
     });
   });
 
@@ -559,12 +737,22 @@ void main() {
       );
     });
 
-    test('allows what both gestures allow and keeps the threshold', () {
+    test('allows what both gestures allow and keeps its own options', () {
       expect(
-        const MapGestures(fling: false, rotateThreshold: 3).restrictedBy(
-          const MapGestures(doubleTap: false, rotateThreshold: 40),
+        const MapGestures(
+          drag: null,
+          pinch: PinchGesture(rotateThreshold: 3),
+        ).restrictedBy(
+          const MapGestures(
+            doubleTap: null,
+            pinch: PinchGesture(rotateThreshold: 40),
+          ),
         ),
-        const MapGestures(fling: false, doubleTap: false, rotateThreshold: 3),
+        const MapGestures(
+          drag: null,
+          doubleTap: null,
+          pinch: PinchGesture(rotateThreshold: 3),
+        ),
       );
     });
   });
@@ -1017,3 +1205,9 @@ void main() {
     });
   });
 }
+
+/// Zero, from a call and not a constant.
+double zero() => 0;
+
+/// One, from a call and not a constant.
+double one() => 1;
