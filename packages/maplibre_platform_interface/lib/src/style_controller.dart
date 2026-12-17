@@ -215,14 +215,18 @@ abstract class StyleController implements Listenable {
     StyleImageOptions options = const StyleImageOptions(),
   }) async {
     final pixelRatio = PlatformDispatcher.instance.views.first.devicePixelRatio;
+    final pixelWidth = (width * pixelRatio).ceil();
+    final pixelHeight = (height * pixelRatio).ceil();
     final pictureRecorder = PictureRecorder();
-    final canvas = Canvas(pictureRecorder)..scale(pixelRatio);
+    final canvas = Canvas(pictureRecorder)
+      ..drawRect(
+        Rect.fromLTWH(0, 0, pixelWidth.toDouble(), pixelHeight.toDouble()),
+        Paint()..blendMode = BlendMode.clear,
+      )
+      ..scale(pixelRatio);
     painter(canvas);
     final picture = pictureRecorder.endRecording();
-    final image = await picture.toImage(
-      (width * pixelRatio).ceil(),
-      (height * pixelRatio).ceil(),
-    );
+    final image = await picture.toImage(pixelWidth, pixelHeight);
     picture.dispose();
     try {
       await addImageFromUiImage(
@@ -259,7 +263,7 @@ abstract class StyleController implements Listenable {
       height: size,
       options: options,
       painter: (canvas) {
-        TextPainter(textDirection: TextDirection.ltr)
+        final textPainter = TextPainter(textDirection: TextDirection.ltr)
           ..text = TextSpan(
             text: String.fromCharCode(iconData.codePoint),
             style: TextStyle(
@@ -269,9 +273,14 @@ abstract class StyleController implements Listenable {
               package: iconData.fontPackage,
               color: color,
             ),
-          )
-          ..layout()
-          ..paint(canvas, Offset.zero);
+          );
+        try {
+          textPainter
+            ..layout()
+            ..paint(canvas, Offset.zero);
+        } finally {
+          textPainter.dispose();
+        }
       },
     );
   }

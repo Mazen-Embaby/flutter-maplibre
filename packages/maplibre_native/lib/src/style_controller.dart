@@ -417,7 +417,7 @@ class StyleControllerNative extends StyleController
     String id,
   ) async {
     // rawRgba is premultiplied RGBA8.
-    final data = await image.toByteData();
+    final data = await readImageByteData(image);
     if (data == null) {
       throw StateError('Failed to read the pixels of the image "$id".');
     }

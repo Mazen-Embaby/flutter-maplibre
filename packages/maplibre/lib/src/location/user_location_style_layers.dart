@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:maplibre/maplibre.dart';
+import 'package:maplibre_platform_interface/maplibre_platform_interface.dart'
+    show readImageByteData;
 
 /// The circumference of the earth at the equator in meters, as the map uses
 /// it for its pixel sizes.
@@ -144,18 +146,26 @@ Future<Uint8List> drawHeadingImage(Color color) async {
     ..moveTo(center.dx, center.dy)
     ..arcTo(rect, -pi / 2 - pi / 6, pi / 3, false)
     ..close();
-  Canvas(recorder).drawPath(
-    cone,
-    Paint()
-      ..shader = RadialGradient(
-        colors: [color.withValues(alpha: 0.5), color.withValues(alpha: 0)],
-      ).createShader(rect),
-  );
+  Canvas(recorder)
+    ..drawRect(
+      const Rect.fromLTWH(0, 0, pixels, pixels),
+      Paint()..blendMode = BlendMode.clear,
+    )
+    ..drawPath(
+      cone,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [color.withValues(alpha: 0.5), color.withValues(alpha: 0)],
+        ).createShader(rect),
+    );
   final picture = recorder.endRecording();
   final image = await picture.toImage(pixels.toInt(), pixels.toInt());
   picture.dispose();
   try {
-    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+    final bytes = await readImageByteData(
+      image,
+      format: ui.ImageByteFormat.png,
+    );
     return Uint8List.sublistView(bytes!);
   } finally {
     image.dispose();

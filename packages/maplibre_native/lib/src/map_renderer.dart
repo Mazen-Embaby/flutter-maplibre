@@ -14,7 +14,7 @@ import 'package:maplibre_native/src/logging.dart';
 import 'package:maplibre_native/src/render_recovery.dart';
 import 'package:maplibre_native_ffi/maplibre_native_ffi.dart';
 import 'package:maplibre_platform_interface/maplibre_platform_interface.dart'
-    show MapLibreLog, MapLogCategory;
+    show MapLibreLog, MapLogCategory, readImageByteData;
 
 /// Creates the frame target of the current platform.
 FrameTarget _createTarget(LogicalExtent extent) {
@@ -345,7 +345,10 @@ final class MapRenderer implements FrameTargetHost {
     }
     final image = await boundary.toImage(pixelRatio: pixelRatio);
     try {
-      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      final data = await readImageByteData(
+        image,
+        format: ui.ImageByteFormat.png,
+      );
       return data == null ? null : Uint8List.sublistView(data);
     } finally {
       image.dispose();

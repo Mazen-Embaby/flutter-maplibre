@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
 /// pre compiled factor to convert a coordinate in radian to degrees.
@@ -59,4 +60,18 @@ Future<ImageInfo> resolveImageInfo(ImageProvider provider) {
   );
   stream.addListener(listener);
   return completer.future;
+}
+
+/// Reads [image] pixels via [ui.Image.toByteData], working around
+/// `flutter/flutter#196627` on Android where Impeller's Vulkan backend can
+/// return a blank or stale recycled texture on the first read after offscreen
+/// GPU rasterization while a second read returns the rendered pixels.
+Future<ByteData?> readImageByteData(
+  ui.Image image, {
+  ui.ImageByteFormat format = ui.ImageByteFormat.rawRgba,
+}) async {
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    await image.toByteData();
+  }
+  return image.toByteData(format: format);
 }

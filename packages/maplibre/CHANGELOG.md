@@ -122,6 +122,10 @@
 
 ### Bug Fixes
 
+- Android: avoid intermittent corrupted or blank style images, snapshots,
+  and heading cones by discarding the first `ui.Image.toByteData()` read on
+  Android (`flutter/flutter#196627`) and clearing offscreen canvases before
+  drawing.
 - `maplibre_geolocator` shows no heading for a resting device, where it
   pointed north
   ([#603](https://github.com/maplibre/flutter-maplibre/issues/603)).

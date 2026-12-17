@@ -97,8 +97,15 @@
   same on every platform and screen.** `addImage` takes a `pixelRatio` of
   image pixels per logical pixel, 1 by default as in MapLibre GL JS, and
   passes it to `StyleImageOptions`.
-  The canvas, icon and widget helpers take logical sizes, render at the
-  device pixel ratio and pass it on, so callers never scale by it.
+  The canvas, icon and widget helpers take logical sizes, clear their
+  offscreen surface first, render at the device pixel ratio and pass it on,
+  so callers never scale by it.
+- **Android pixel readbacks run a warmup `ui.Image.toByteData()` read via
+  `readImageByteData` before taking the bytes.** On Android with Impeller's
+  Vulkan backend (`flutter/flutter#196627`), the first `toByteData` read
+  after offscreen GPU rasterization intermittently returns blank or stale
+  recycled texture tiles while an immediate second read returns the
+  rendered image; non-Android platforms read once.
 - **`getImage` returns straight RGBA**, as gl-js does; the premultiplied
   pixels of the C API are unpremultiplied. `updateImage` checks the size and
   keeps the image's pixel ratio and options (it reads them back, as the C
